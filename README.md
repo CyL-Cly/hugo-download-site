@@ -189,15 +189,20 @@ git push
 或 `(http.request.uri.path.extension in {"txt"})` / `(http.request.uri.path.extension in {"md"})`。
 配置生效后用 `curl -I https://<域名>/llms.txt` 应看到 `Content-Type: text/plain; charset=utf-8`。
 
-IndexNow 读取 `sitemap.xml` + `sitemap-md.xml`，把 HTML 页与 Markdown 镜像一起去重后提交给 Bing。验证文件要求域名下可访问，所以**第一次部署（或换域名）后**提交会返回
-`403 SiteVerificationNotCompleted`。等 ESA 部署完成再补交一次即可：
+IndexNow 同时提交到 Bing 的 `https://www.bing.com/indexnow` 与官方 `https://api.indexnow.org/indexnow`（后者会把 URL 分发给 Yandex / Seznam / Naver 等参与方）。站点归属通过域名根目录的 key 文件验证，所以 **必须先部署、后提交**：build.bat 的第 4 步发生在 `git push` 之前，若这次构建引入了新域名或新 key 文件，当次提交会被搜索引擎拒绝（验证文件还没上线），必须部署完成后手动补交一次：
 
 ```bat
 python tools\indexnow.py
 ```
 
-日常改了内容，`build.bat` 会自动提交；提交失败只打印 WARN，不会中断构建。
-`sitemap.xml` 与 `robots.txt` 都由 Hugo 生成，`sitemap-md.xml` 由 `gen_geo.py` 生成。
+脚本会先 GET 一次 `keyLocation` 确认内容与 `indexnow.json` 里的 key 完全一致；不通过就直接报「key file not live yet」并退出，避免产生一次无声的失败提交（这是 Webmaster Tools 的 IndexNow 报告一直显示「未接入」的最常见原因）。补交成功的判据是各端点返回 `200`/`202`；`202` 表示首次提交、key 校验异步进行中，稍后再查报告即可。
+
+另外两点需要区分清楚：
+
+- **IndexNow 控制台报告 ≠ 提交成功**。该报告只统计在 Bing Webmaster Tools 里已验证站点下、由 Bing 自己收到的提交记录，且数据有延迟（通常数小时到数天）；`HTTP 200` 只代表引擎收到 URL，不代表已抓取或已收录。若报告长期不变，可在控制台确认站点 `https://public.dagongren.tech/` 已添加并验证（用现有 key 文件即可：站点设置 → 验证 → 添加 `<key>.txt`），然后重新补交。
+- **key 文件的 Content-Type 不是 `text/plain`**。ESA 控制台为 `.md` 配的「修改响应头」规则若按后缀 `.txt` 匹配且写成 `text/markdown`，会把 `robots.txt` 和 `<key>.txt` 都返回成 `text/markdown; charset=utf-8`（实测如此）。IndexNow 只要求文件可公开访问且内容等于 key，`text/markdown` 也能通过验证（本次实测 `api.indexnow.org` 对正确 key 返回 200、对指向不存在文件的 key 返回 403），但 Bingbot 对 `robots.txt` 的类型解析可能受影响，建议把规则改成 `text/plain; charset=utf-8` 或只对 GEO 的 `.txt` 文件生效。
+
+日常改了内容，`build.bat` 会自动提交；提交失败只打印 WARN，不会中断构建。`sitemap.xml` 与 `robots.txt` 都由 Hugo 生成，`sitemap-md.xml` 由 `gen_geo.py` 生成。
 
 
 ## ESA Pages 接入（控制台做一次）

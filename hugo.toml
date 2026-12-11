@@ -7,6 +7,7 @@ disableKinds = ["taxonomy", "term"]
 
 [params]
   description = "资源分享站 · 网盘资源索引"
+  metaDescription = "DL / INDEX 收录软件工具、设备固件、游戏、学习资料与影音资源，提供资源简介、分类检索、网盘下载链接及全站地图，方便快速查找所需内容。"
   author = "CyL-Cly"
 
 [markup.goldmark.renderer]

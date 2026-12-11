@@ -2,10 +2,11 @@
 """Submit the built site's URLs to IndexNow (Bing / Yandex / Seznam / Naver).
 
 Reads absolute <loc> values from public/sitemap.xml and public/sitemap-md.xml
-(HTML pages + their Markdown mirrors) and POSTs them to the IndexNow endpoint
-in batches. The key file must already be published at
-https://<host>/<key>.txt, so run this *after* the deploy when possible; the
-script only reports the response and never fails the build.
+(HTML pages + their Markdown mirrors) and POSTs them to each configured
+IndexNow endpoint in batches. The key file must already be published at
+https://<host>/<key>.txt, so run this *after* the deploy; a submission made
+before the deploy is rejected with 403 and leaves no record at the engine.
+The script only reports responses and never fails the build.
 
 Usage:
     python tools/indexnow.py              # submit everything in the sitemap
@@ -25,6 +26,7 @@ CONFIG = os.path.join(ROOT, "tools", "indexnow.json")
 SITEMAP = os.path.join(ROOT, "public", "sitemap.xml")
 MD_SITEMAP = os.path.join(ROOT, "public", "sitemap-md.xml")
 BATCH = 10000
+DEFAULT_ENDPOINT = "https://api.indexnow.org/indexnow"
 
 
 def load_urls(host, path):
@@ -42,6 +44,20 @@ def load_urls(host, path):
         if u.startswith("https://") or u.startswith("http://"):
             urls.append(u)
     return urls
+
+
+def key_is_live(cfg):
+    """Engines verify ownership by fetching the key file, so check it first."""
+    req = urllib.request.Request(
+        cfg["keyLocation"],
+        headers={"User-Agent": "Mozilla/5.0 (compatible; hugo-download-site/indexnow)"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            body = resp.read().decode("utf-8-sig", "replace").strip()
+            return resp.status == 200 and body == cfg["key"]
+    except Exception:  # noqa: BLE001 - an unreachable key file is a normal pre-deploy state
+        return False
 
 
 def submit(endpoint, payload):
@@ -69,6 +85,7 @@ def main():
         print("ERROR: %s not found" % CONFIG)
         return 1
     cfg = json.load(open(CONFIG, encoding="utf-8"))
+    endpoints = cfg.get("endpoints") or [cfg.get("endpoint", DEFAULT_ENDPOINT)]
     urls = []
     seen = set()
     for sitemap in (SITEMAP, MD_SITEMAP):
@@ -89,6 +106,11 @@ def main():
         print("  ...")
         return 0
 
+    if not key_is_live(cfg):
+        print("indexnow: key file not live yet -> %s" % cfg["keyLocation"])
+        print("  hint: deploy (git push / ESA) first, then re-run: python tools/indexnow.py")
+        return 1
+
     ok = 0
     for i in range(0, len(urls), BATCH):
         chunk = urls[i: i + BATCH]
@@ -98,21 +120,25 @@ def main():
             "keyLocation": cfg["keyLocation"],
             "urlList": chunk,
         }
-        try:
-            status, text = submit(cfg["endpoint"], payload)
-            print("  batch %d: HTTP %s %s" % (i // BATCH + 1, status, text))
-            if 200 <= status < 300:
-                ok += len(chunk)
-        except urllib.error.HTTPError as e:
-            detail = e.read().decode("utf-8", "replace")[:300]
-            print("  batch %d: HTTP %s %s" % (i // BATCH + 1, e.code, detail))
-            if e.code in (403, 422):
-                print("  hint: key file may not be deployed yet -> "
-                      "https://%s/%s.txt" % (cfg["host"], cfg["key"]))
-        except Exception as e:  # noqa: BLE001 - network errors must not break the build
-            print("  batch %d: %s" % (i // BATCH + 1, e))
+        accepted = False
+        for ep in endpoints:
+            try:
+                status, text = submit(ep, payload)
+                print("  batch %d [%s]: HTTP %s %s" % (i // BATCH + 1, ep, status, text))
+                if 200 <= status < 300:
+                    accepted = True
+            except urllib.error.HTTPError as e:
+                detail = e.read().decode("utf-8", "replace")[:300]
+                print("  batch %d [%s]: HTTP %s %s" % (i // BATCH + 1, ep, e.code, detail))
+                if e.code in (403, 422):
+                    print("  hint: key file may not match -> "
+                          "https://%s/%s.txt" % (cfg["host"], cfg["key"]))
+            except Exception as e:  # noqa: BLE001 - network errors must not break the build
+                print("  batch %d [%s]: %s" % (i // BATCH + 1, ep, e))
+        if accepted:
+            ok += len(chunk)
 
-    print("indexnow: %d/%d URLs accepted" % (ok, len(urls)))
+    print("indexnow: %d/%d URLs accepted by at least one endpoint" % (ok, len(urls)))
     return 0 if ok else 1
 
 
